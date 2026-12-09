@@ -2,10 +2,8 @@ import { createInterface } from "node:readline";
 import { stdin, stdout } from "node:process";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
-import Anthropic from "@anthropic-ai/sdk";
-
-// Same model id as anthropic.ModelClaudeOpus4_6 in the Go SDK.
-const MODEL = "claude-opus-4-6";
+import { generateText, type ModelMessage } from "ai";
+import { resolveModel, toModelTurn, type ModelTurn } from "./model.js";
 
 // log.SetOutput / log.SetFlags. Verbose matches LstdFlags|Lshortfile on stderr.
 // Otherwise tool traces (there are none in this stage) would go to stdout with no prefix.
@@ -39,19 +37,6 @@ function toError(err: unknown): Error {
   return err instanceof Error ? err : new Error(String(err));
 }
 
-function requireApiKey(): void {
-  // The Go client reports a missing key only when the first request is sent.
-  // Fail here so a missing key exits immediately with a clear message.
-  if (!process.env.ANTHROPIC_API_KEY) {
-    process.stderr.write(
-      "Error: ANTHROPIC_API_KEY is not set.\n" +
-        "Export your key and try again:\n" +
-        '  export ANTHROPIC_API_KEY="your-api-key-here"\n',
-    );
-    process.exit(1);
-  }
-}
-
 // bufio.Scanner.Scan reports EOF by returning false. The readline async
 // iterator does the same: done means stdin closed.
 async function readLine(lines: AsyncIterator<string>): Promise<[string, boolean]> {
@@ -62,16 +47,17 @@ async function readLine(lines: AsyncIterator<string>): Promise<[string, boolean]
 
 class Agent {
   constructor(
-    private client: Anthropic,
+    private model: ReturnType<typeof resolveModel>["model"],
+    private modelId: string,
     private getUserMessage: () => Promise<[string, boolean]>,
     private verbose: boolean,
   ) {}
 
   async run(): Promise<void> {
-    const conversation: Anthropic.MessageParam[] = [];
+    const conversation: ModelMessage[] = [];
 
     if (this.verbose) log("Starting chat session");
-    stdout.write("Chat with Claude (use 'ctrl-c' to quit)\n");
+    stdout.write(`Chat with ${this.modelId} (use 'ctrl-c' to quit)\n`);
 
     for (;;) {
       stdout.write("\u001b[94mYou\u001b[0m: ");
@@ -95,31 +81,28 @@ class Agent {
       });
 
       if (this.verbose) {
-        log(`Sending message to Claude, conversation length: ${conversation.length}`);
+        log(`Sending message to the model, conversation length: ${conversation.length}`);
       }
 
-      let message: Anthropic.Message;
+      let turn: ModelTurn;
       try {
-        message = await this.runInference(conversation);
+        turn = await this.runInference(conversation);
       } catch (err) {
         if (this.verbose) log(`Error during inference: ${toError(err).message}`);
         throw err;
       }
 
-      // Go calls message.ToParam(). Response blocks are sent back on the next request.
-      conversation.push({
-        role: message.role,
-        content: message.content as unknown as Anthropic.MessageParam["content"],
-      });
+      // The assistant turn is stored the way Go stores message.ToParam().
+      conversation.push(turn.assistant);
 
       if (this.verbose) {
-        log(`Received response from Claude with ${message.content.length} content blocks`);
+        log(`Received response from the model with ${turn.parts.length} content blocks`);
       }
 
-      for (const content of message.content) {
+      for (const content of turn.parts) {
         switch (content.type) {
           case "text":
-            stdout.write(`\u001b[93mClaude\u001b[0m: ${content.text}\n`);
+            stdout.write(`\u001b[93mAssistant\u001b[0m: ${content.text}\n`);
             break;
         }
       }
@@ -128,19 +111,17 @@ class Agent {
     if (this.verbose) log("Chat session ended");
   }
 
-  private async runInference(
-    conversation: Anthropic.MessageParam[],
-  ): Promise<Anthropic.Message> {
-    if (this.verbose) log(`Making API call to Claude with model: ${MODEL}`);
+  private async runInference(conversation: ModelMessage[]): Promise<ModelTurn> {
+    if (this.verbose) log(`Making API call with model: ${this.modelId}`);
 
     try {
-      const message = await this.client.messages.create({
-        model: MODEL,
-        max_tokens: 1024,
+      const message = await generateText({
+        model: this.model,
+        maxOutputTokens: 1024,
         messages: conversation,
       });
       if (this.verbose) log("API call successful, response received");
-      return message;
+      return toModelTurn(message);
     } catch (err) {
       if (this.verbose) log(`API call failed: ${toError(err).message}`);
       throw err;
@@ -153,14 +134,12 @@ async function main(): Promise<void> {
   configureLogging(verbose);
   if (verbose) log("Verbose logging enabled");
 
-  requireApiKey();
-
-  const client = new Anthropic();
-  if (verbose) log("Anthropic client initialized");
+  const resolved = resolveModel(process.argv);
+  if (verbose) log(`Language model ready: ${resolved.id}`);
 
   const rl = createInterface({ input: stdin, crlfDelay: Infinity });
   const lines = rl[Symbol.asyncIterator]();
-  const agent = new Agent(client, () => readLine(lines), verbose);
+  const agent = new Agent(resolved.model, resolved.id, () => readLine(lines), verbose);
   try {
     await agent.run();
   } catch (err) {

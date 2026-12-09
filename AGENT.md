@@ -18,7 +18,7 @@ The original project uses [devenv](https://devenv.sh/). This port does not. `npm
 
 ### Application Commands
 
-- `npm run chat` — simple chat interface with Claude (`chat.ts`)
+- `npm run chat` — simple chat (`chat.ts`). Default model `anthropic:claude-opus-4-6`. Grok is `npm run chat -- --model xai:grok-4.7` with `XAI_API_KEY`
 - `npm run read` — chat with file reading (`read.ts`)
 - `npm run list_files` — chat with file listing and reading (`list_files.ts`)
 - `npm run bash_tool` — chat with file operations and bash (`bash_tool.ts`)
@@ -38,7 +38,7 @@ All stages support `--verbose` for detailed execution logging.
 
 **What verbose logging shows:**
 
-- API calls to Claude (model, timing, success/failure)
+- API calls (model id, success/failure)
 - Tool execution details (which tools are called, input parameters, results)
 - File operations (reading, writing, listing files with sizes/counts)
 - Bash command execution (commands run, output, errors)
@@ -61,18 +61,19 @@ All stages support `--verbose` for detailed execution logging.
 
 - **Runtime**: Node.js, TypeScript, run with `tsx` (no separate build step)
 - **Structure**: six self-contained terminal programs. Each file copies the previous stage and adds one capability, matching the Go workshop
-- **Model**: `claude-opus-4-6`, the same id as `anthropic.ModelClaudeOpus4_6`
+- **Model**: selected in `model.ts`. Default `anthropic:claude-opus-4-6`. Grok is provider `xai` and needs `XAI_API_KEY` from console.x.ai, not a grok.com subscription login
 
 ## Troubleshooting
 
 ### Environment Issues
 
-- Ensure `ANTHROPIC_API_KEY` is set. A missing key exits before the prompt with instructions
-- Run `npm install` if `tsx` or the Anthropic SDK cannot be resolved
+- A missing credential exits before the prompt and names the variable. `XAI_API_KEY` is the Grok credential. `ANTHROPIC_AUTH_TOKEN` or `ANTHROPIC_API_KEY` is the Claude credential
+- A Claude or Grok chat subscription is not that credential
+- Run `npm install` if `tsx` or the AI SDK cannot be resolved
 - Run `npm run typecheck` after edits
 
 ## Notes
 
-- Requires `ANTHROPIC_API_KEY` to talk to Claude
+- Set the credential for the provider in `--model` or `AI_MODEL` before talking to a model
 - Each stage is a terminal chat. Use ctrl-c to quit
 - `prompts/` holds the exercise prompts from the original repo. Paste them into the chat; the programs do not load those files themselves

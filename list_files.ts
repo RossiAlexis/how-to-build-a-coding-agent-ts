@@ -3,10 +3,8 @@ import { createInterface } from "node:readline";
 import { stdin, stdout } from "node:process";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
-import Anthropic from "@anthropic-ai/sdk";
-
-// Same model id as anthropic.ModelClaudeOpus4_6 in the Go SDK.
-const MODEL = "claude-opus-4-6";
+import { generateText, type LanguageModel, type ModelMessage, type ToolResultPart } from "ai";
+import { resolveModel, toAiTools, toModelTurn, type InputSchema, type ModelTurn } from "./model.js";
 
 // log.SetOutput / log.SetFlags. Verbose matches LstdFlags|Lshortfile on stderr.
 let verboseLogging = false;
@@ -39,19 +37,6 @@ function toError(err: unknown): Error {
   return err instanceof Error ? err : new Error(String(err));
 }
 
-function requireApiKey(): void {
-  // The Go client reports a missing key only when the first request is sent.
-  // Fail here so a missing key exits immediately with a clear message.
-  if (!process.env.ANTHROPIC_API_KEY) {
-    process.stderr.write(
-      "Error: ANTHROPIC_API_KEY is not set.\n" +
-        "Export your key and try again:\n" +
-        '  export ANTHROPIC_API_KEY="your-api-key-here"\n',
-    );
-    process.exit(1);
-  }
-}
-
 // bufio.Scanner.Scan reports EOF by returning false. The readline async
 // iterator does the same: done means stdin closed.
 async function readLine(lines: AsyncIterator<string>): Promise<[string, boolean]> {
@@ -66,23 +51,24 @@ type ToolFunction = (input: string) => [string, Error | null];
 type ToolDefinition = {
   name: string;
   description: string;
-  inputSchema: Anthropic.Tool.InputSchema;
+  inputSchema: InputSchema;
   function: ToolFunction;
 };
 
 class Agent {
   constructor(
-    private client: Anthropic,
+    private model: LanguageModel,
+    private modelId: string,
     private getUserMessage: () => Promise<[string, boolean]>,
     private tools: ToolDefinition[],
     private verbose: boolean,
   ) {}
 
   async run(): Promise<void> {
-    const conversation: Anthropic.MessageParam[] = [];
+    const conversation: ModelMessage[] = [];
 
     if (this.verbose) log("Starting chat session with tools enabled");
-    stdout.write("Chat with Claude (use 'ctrl-c' to quit)\n");
+    stdout.write(`Chat with ${this.modelId} (use 'ctrl-c' to quit)\n`);
 
     for (;;) {
       stdout.write("\u001b[94mYou\u001b[0m: ");
@@ -106,41 +92,37 @@ class Agent {
       });
 
       if (this.verbose) {
-        log(`Sending message to Claude, conversation length: ${conversation.length}`);
+        log(`Sending message to the model, conversation length: ${conversation.length}`);
       }
 
-      let message: Anthropic.Message;
+      let turn: ModelTurn;
       try {
-        message = await this.runInference(conversation);
+        turn = await this.runInference(conversation);
       } catch (err) {
         if (this.verbose) log(`Error during inference: ${toError(err).message}`);
         throw err;
       }
 
-      // Go calls message.ToParam(). Response blocks are sent back on the next request.
-      conversation.push({
-        role: message.role,
-        content: message.content as unknown as Anthropic.MessageParam["content"],
-      });
+      // The assistant turn is stored the way Go stores message.ToParam().
+      conversation.push(turn.assistant);
 
-      // Keep processing until Claude stops using tools
+      // Keep processing until the model stops using tools
       for (;;) {
-        // Collect all tool uses and their results
-        const toolResults: Anthropic.ToolResultBlockParam[] = [];
+        const toolResults: ToolResultPart[] = [];
         let hasToolUse = false;
 
         if (this.verbose) {
-          log(`Processing ${message.content.length} content blocks from Claude`);
+          log(`Processing ${turn.parts.length} content blocks from the model`);
         }
 
-        for (const content of message.content) {
+        for (const content of turn.parts) {
           switch (content.type) {
             case "text":
-              stdout.write(`\u001b[93mClaude\u001b[0m: ${content.text}\n`);
+              stdout.write(`\u001b[93mAssistant\u001b[0m: ${content.text}\n`);
               break;
-            case "tool_use": {
+            case "tool-call": {
               hasToolUse = true;
-              // The TS SDK parses tool input into an object; Go exposes the raw JSON bytes.
+              // The AI SDK parses tool input into an object; Go exposes the raw JSON bytes.
               const rawInput = JSON.stringify(content.input) ?? "null";
               if (this.verbose) {
                 log(`Tool use detected: ${content.name} with input: ${rawInput}`);
@@ -151,10 +133,10 @@ class Agent {
               let toolResult = "";
               let toolError: Error | null = null;
               let toolFound = false;
-              for (const tool of this.tools) {
-                if (tool.name === content.name) {
-                  if (this.verbose) log(`Executing tool: ${tool.name}`);
-                  [toolResult, toolError] = tool.function(rawInput);
+              for (const item of this.tools) {
+                if (item.name === content.name) {
+                  if (this.verbose) log(`Executing tool: ${item.name}`);
+                  [toolResult, toolError] = item.function(rawInput);
                   stdout.write(`\u001b[92mresult\u001b[0m: ${toolResult}\n`);
                   if (toolError) {
                     stdout.write(`\u001b[91merror\u001b[0m: ${toolError.message}\n`);
@@ -163,7 +145,9 @@ class Agent {
                     if (toolError) {
                       log(`Tool execution failed: ${toolError.message}`);
                     } else {
-                      log(`Tool execution successful, result length: ${Buffer.byteLength(toolResult)} chars`);
+                      log(
+                        `Tool execution successful, result length: ${Buffer.byteLength(toolResult)} chars`,
+                      );
                     }
                   }
                   toolFound = true;
@@ -178,10 +162,12 @@ class Agent {
 
               // Add tool result to collection
               toolResults.push({
-                type: "tool_result",
-                tool_use_id: content.id,
-                content: toolError ? toolError.message : toolResult,
-                is_error: toolError !== null,
+                type: "tool-result",
+                toolCallId: content.id,
+                toolName: content.name,
+                output: toolError
+                  ? { type: "error-text", value: toolError.message }
+                  : { type: "text", value: toolResult },
               });
               break;
             }
@@ -191,25 +177,22 @@ class Agent {
         // If there were no tool uses, we're done
         if (!hasToolUse) break;
 
-        // Send all tool results back and get Claude's response
-        if (this.verbose) log(`Sending ${toolResults.length} tool results back to Claude`);
-        conversation.push({ role: "user", content: toolResults });
+        // Send all tool results back and get the model's response
+        if (this.verbose) log(`Sending ${toolResults.length} tool results back to the model`);
+        conversation.push({ role: "tool", content: toolResults });
 
-        // Get Claude's response after tool execution
+        // Get the model's response after tool execution
         try {
-          message = await this.runInference(conversation);
+          turn = await this.runInference(conversation);
         } catch (err) {
           if (this.verbose) log(`Error during followup inference: ${toError(err).message}`);
           throw err;
         }
 
-        conversation.push({
-          role: message.role,
-          content: message.content as unknown as Anthropic.MessageParam["content"],
-        });
+        conversation.push(turn.assistant);
 
         if (this.verbose) {
-          log(`Received followup response with ${message.content.length} content blocks`);
+          log(`Received followup response with ${turn.parts.length} content blocks`);
         }
 
         // Continue loop to process the new message
@@ -219,34 +202,28 @@ class Agent {
     if (this.verbose) log("Chat session ended");
   }
 
-  private async runInference(
-    conversation: Anthropic.MessageParam[],
-  ): Promise<Anthropic.Message> {
-    const anthropicTools: Anthropic.Tool[] = this.tools.map((tool) => ({
-      name: tool.name,
-      description: tool.description,
-      input_schema: tool.inputSchema,
-    }));
-
+  private async runInference(conversation: ModelMessage[]): Promise<ModelTurn> {
     if (this.verbose) {
-      log(`Making API call to Claude with model: ${MODEL} and ${anthropicTools.length} tools`);
+      log(`Making API call with model: ${this.modelId} and ${this.tools.length} tools`);
     }
 
     try {
-      const message = await this.client.messages.create({
-        model: MODEL,
-        max_tokens: 1024,
+      // One provider call. The loop above decides whether to run tools.
+      const result = await generateText({
+        model: this.model,
+        maxOutputTokens: 1024,
         messages: conversation,
-        tools: anthropicTools,
+        tools: toAiTools(this.tools),
       });
       if (this.verbose) log("API call successful, response received");
-      return message;
+      return toModelTurn(result);
     } catch (err) {
       if (this.verbose) log(`API call failed: ${toError(err).message}`);
       throw err;
     }
   }
 }
+
 
 // Tool functions are exported for `npm run smoke`. Go exports them by capitalization.
 
@@ -258,7 +235,7 @@ type ListFilesInput = {
   path?: string;
 };
 
-const readFileInputSchema: Anthropic.Tool.InputSchema = {
+const readFileInputSchema: InputSchema = {
   type: "object",
   properties: {
     path: {
@@ -270,7 +247,7 @@ const readFileInputSchema: Anthropic.Tool.InputSchema = {
   additionalProperties: false,
 };
 
-const listFilesInputSchema: Anthropic.Tool.InputSchema = {
+const listFilesInputSchema: InputSchema = {
   type: "object",
   properties: {
     path: {
@@ -368,17 +345,21 @@ async function main(): Promise<void> {
   configureLogging(verbose);
   if (verbose) log("Verbose logging enabled");
 
-  requireApiKey();
-
-  const client = new Anthropic();
-  if (verbose) log("Anthropic client initialized");
+  const resolved = resolveModel(process.argv);
+  if (verbose) log(`Language model ready: ${resolved.id}`);
 
   const rl = createInterface({ input: stdin, crlfDelay: Infinity });
   const lines = rl[Symbol.asyncIterator]();
 
   const tools = [readFileDefinition, listFilesDefinition];
   if (verbose) log(`Initialized ${tools.length} tools`);
-  const agent = new Agent(client, () => readLine(lines), tools, verbose);
+  const agent = new Agent(
+    resolved.model,
+    resolved.id,
+    () => readLine(lines),
+    tools,
+    verbose,
+  );
   try {
     await agent.run();
   } catch (err) {

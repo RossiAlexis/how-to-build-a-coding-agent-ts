@@ -18,7 +18,12 @@
     "smoke": "tsx smoke.ts"
   },
   "dependencies": {
-    "@anthropic-ai/sdk": "^0.71.2"
+    "@ai-sdk/anthropic": "^4.0.119",
+    "@ai-sdk/google": "^4.0.137",
+    "@ai-sdk/openai": "^4.0.133",
+    "@ai-sdk/xai": "^5.0.60",
+    "ai": "^7.1.4",
+    "zod": "^4.6.7"
   },
   "devDependencies": {
     "@types/node": "^22.19.1",
