@@ -1,0 +1,28 @@
+{
+  "name": "how-to-build-a-coding-agent-ts",
+  "version": "0.1.0",
+  "private": true,
+  "description": "TypeScript port of ghuntley/how-to-build-a-coding-agent",
+  "type": "module",
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "chat": "tsx chat.ts",
+    "read": "tsx read.ts",
+    "list_files": "tsx list_files.ts",
+    "bash_tool": "tsx bash_tool.ts",
+    "edit_tool": "tsx edit_tool.ts",
+    "code_search_tool": "tsx code_search_tool.ts",
+    "typecheck": "tsc --noEmit",
+    "smoke": "tsx smoke.ts"
+  },
+  "dependencies": {
+    "@anthropic-ai/sdk": "^0.71.2"
+  },
+  "devDependencies": {
+    "@types/node": "^22.19.1",
+    "tsx": "^4.20.6",
+    "typescript": "^5.9.3"
+  }
+}

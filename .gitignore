@@ -1,0 +1,8 @@
+node_modules/
+dist/
+*.tsbuildinfo
+
+# API keys
+.env
+.env.*
+!.env.example
