@@ -23,11 +23,21 @@ const stages = [
   "code_search_tool.ts",
 ];
 
-function childEnv(apiKey: string | undefined): NodeJS.ProcessEnv {
+const credentialKeys = [
+  "ANTHROPIC_API_KEY",
+  "ANTHROPIC_AUTH_TOKEN",
+  "CLAUDE_CODE_OAUTH_TOKEN",
+  "OPENAI_API_KEY",
+  "GOOGLE_GENERATIVE_AI_API_KEY",
+  "AI_GATEWAY_API_KEY",
+  "XAI_API_KEY",
+  "AI_MODEL",
+];
+
+function cleanEnv(extra: Record<string, string> = {}): NodeJS.ProcessEnv {
   const env: NodeJS.ProcessEnv = { ...process.env };
-  if (apiKey === undefined) delete env.ANTHROPIC_API_KEY;
-  else env.ANTHROPIC_API_KEY = apiKey;
-  return env;
+  for (const key of credentialKeys) delete env[key];
+  return { ...env, ...extra };
 }
 
 function runStage(
@@ -83,23 +93,40 @@ function captureStdout(fn: () => void): string {
 }
 
 async function checkStages(): Promise<void> {
-  const missing = await Promise.all(
-    stages.map((stage) => runStage(stage, [], childEnv(undefined))),
-  );
+  const missing = await Promise.all(stages.map((stage) => runStage(stage, [], cleanEnv())));
   for (const [index, result] of missing.entries()) {
     const stage = stages[index] ?? "";
     assert.equal(
       result.code,
       1,
-      `${stage} should exit 1 without a key, got ${result.code}\n${result.stdout}\n${result.stderr}`,
+      `${stage} should exit 1 without a credential, got ${result.code}\n${result.stdout}\n${result.stderr}`,
     );
-    assert.match(result.stderr, /ANTHROPIC_API_KEY is not set/);
-    assert.doesNotMatch(result.stdout, /Chat with Claude/);
+    assert.match(result.stderr, /no Claude credential is set/);
+    assert.doesNotMatch(result.stdout, /Chat with /);
   }
 
-  const fakeKey = "sk-ant-api03-smoke-test-not-a-real-key";
+  const subscriptionOnly = await runStage(
+    "chat.ts",
+    [],
+    cleanEnv({ CLAUDE_CODE_OAUTH_TOKEN: "sk-ant-oat-not-sent" }),
+  );
+  assert.equal(subscriptionOnly.code, 1, subscriptionOnly.stderr);
+  assert.match(subscriptionOnly.stderr, /CLAUDE_CODE_OAUTH_TOKEN is set/);
+  assert.match(subscriptionOnly.stderr, /does not send it/);
+
+  const grokSubscription = await runStage(
+    "chat.ts",
+    ["--model", "xai:grok-4.7"],
+    cleanEnv(),
+  );
+  assert.equal(grokSubscription.code, 1, grokSubscription.stderr);
+  assert.match(grokSubscription.stderr, /XAI_API_KEY is not set/);
+  assert.match(grokSubscription.stderr, /Grok subscription/);
+
   const started = await Promise.all(
-    stages.map((stage) => runStage(stage, [], childEnv(fakeKey))),
+    stages.map((stage) =>
+      runStage(stage, [], cleanEnv({ ANTHROPIC_AUTH_TOKEN: "test-token-not-real" })),
+    ),
   );
   for (const [index, result] of started.entries()) {
     const stage = stages[index] ?? "";
@@ -108,13 +135,25 @@ async function checkStages(): Promise<void> {
       0,
       `${stage} should start and exit on EOF, got ${result.code}\n${result.stdout}\n${result.stderr}`,
     );
-    assert.match(result.stdout, /Chat with Claude \(use 'ctrl-c' to quit\)/);
+    assert.match(result.stdout, /Chat with anthropic:claude-opus-4-6 \(use 'ctrl-c' to quit\)/);
   }
 
-  const verbose = await runStage("chat.ts", ["--verbose"], childEnv(fakeKey));
+  const grok = await runStage(
+    "chat.ts",
+    ["--model", "xai:grok-4.7"],
+    cleanEnv({ XAI_API_KEY: "xai-test-not-real" }),
+  );
+  assert.equal(grok.code, 0, `${grok.stdout}\n${grok.stderr}`);
+  assert.match(grok.stdout, /Chat with xai:grok-4\.7 \(use 'ctrl-c' to quit\)/);
+
+  const verbose = await runStage(
+    "chat.ts",
+    ["--verbose"],
+    cleanEnv({ ANTHROPIC_AUTH_TOKEN: "test-token-not-real" }),
+  );
   assert.equal(verbose.code, 0, verbose.stderr);
   assert.match(verbose.stderr, /Verbose logging enabled/);
-  assert.match(verbose.stderr, /Anthropic client initialized/);
+  assert.match(verbose.stderr, /Language model ready: anthropic:claude-opus-4-6/);
   assert.match(verbose.stderr, /Starting chat session/);
   assert.match(verbose.stderr, /User input ended, breaking from chat loop/);
   assert.match(verbose.stderr, /Chat session ended/);

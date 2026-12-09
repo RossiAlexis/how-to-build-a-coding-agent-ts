@@ -140,7 +140,7 @@ graph TB
 
 * Node.js 20 or newer
 * [ripgrep](https://github.com/BurntSushi/ripgrep) (`rg`) for stage 6
-* An [Anthropic API Key](https://platform.claude.com/settings/keys)
+* A credential for the model you want to talk to. The default is Claude. Grok, OpenAI, and Google are the same programs with a different `--model`.
 
 The original workshop uses Go 1.24.2+ or [devenv](https://devenv.sh/). This port does not. Node and npm are enough.
 
@@ -151,15 +151,37 @@ npm install
 npm run typecheck
 ```
 
-`npm run smoke` starts every stage (it must fail clearly when `ANTHROPIC_API_KEY` is missing, and it must reach the prompt when a key is set) and runs the tool functions without calling the API.
+`npm run smoke` starts every stage without calling a provider, and it runs the tool functions on their own.
 
-### 🔐 Add Your API Key
+### 🔐 Choose a model
+
+`model.ts` is the only place that picks the provider. Every stage imports it. The default is `anthropic:claude-opus-4-6`, the same model id as the Go workshop.
 
 ```bash
-export ANTHROPIC_API_KEY="your-api-key-here"
+npm run chat -- --model xai:grok-4.7
+npm run read -- --model openai:gpt-5.4
+npm run edit_tool -- --model google:gemini-2.5-pro
+npm run chat -- --model gateway:spacexai/grok-4.7
 ```
 
-If the key is missing, the program exits before the prompt and tells you how to set it.
+`AI_MODEL` sets the same value for every stage when you do not pass `--model`.
+
+| Provider | Example | Credential |
+| -------- | ------- | ---------- |
+| `anthropic` | `anthropic:claude-opus-4-6` | `ANTHROPIC_AUTH_TOKEN` or `ANTHROPIC_API_KEY` |
+| `xai` | `xai:grok-4.7` | `XAI_API_KEY` from [console.x.ai](https://console.x.ai) |
+| `openai` | `openai:gpt-5.4` | `OPENAI_API_KEY` |
+| `google` | `google:gemini-2.5-pro` | `GOOGLE_GENERATIVE_AI_API_KEY` |
+| `gateway` | `gateway:spacexai/grok-4.7` | `AI_GATEWAY_API_KEY` |
+
+A missing credential exits before the prompt and names the variable to set.
+
+A claude.ai subscription (Pro, Max, Team) and a Grok subscription (SuperGrok, X Premium, grok.com) are chat plans. They are not API keys. `claude setup-token` writes `CLAUDE_CODE_OAUTH_TOKEN` for Claude Code. This workshop calls the Vercel AI SDK and does not send that token, and it does not pretend to be the Grok CLI to spend a SuperGrok login. Claude without a pasted API key uses `ant auth login`, which sets `ANTHROPIC_AUTH_TOKEN` for a Console workspace. Grok uses `XAI_API_KEY`, billed as API credits, not as the chat subscription.
+
+```bash
+export XAI_API_KEY="xai-..."
+npm run chat -- --model xai:grok-4.7
+```
 
 ---
 
@@ -261,11 +283,11 @@ The original gitignores `fizzbuzz.js` (the edit exercise creates it) and also li
 
 ## 🐞 Troubleshooting
 
-**API key not working?**
+**Credential not working?**
 
-* Make sure it’s exported: `echo $ANTHROPIC_API_KEY`
-* A missing key prints `Error: ANTHROPIC_API_KEY is not set` and exits
-* Check your quota on [Anthropic’s dashboard](https://www.anthropic.com)
+* The process exits before the prompt and names the variable it expected
+* A Claude or Grok chat subscription is not that variable. See [Choose a model](#-choose-a-model)
+* `echo $XAI_API_KEY` or `echo $ANTHROPIC_AUTH_TOKEN` shows whether the shell has the value
 
 **TypeScript errors?**
 
@@ -346,8 +368,10 @@ The Go original is the companion text. Read `chat.go` next to `chat.ts`, then mo
 
 Intentional, so the TypeScript still teaches the same loop:
 
-* Each stage is still one self-contained file. There is no shared agent package. `npm run <stage>` replaces `go run <file>.go`. The original Makefile builds five binaries and leaves out `code_search_tool.go`; the npm scripts include every stage.
-* `ANTHROPIC_API_KEY` is checked before the prompt. The Go client fails later, on the first request.
+* Each stage is still one self-contained program. `model.ts` is the shared exception: it selects the provider so switching from Claude to Grok does not get copied into all six files. `npm run <stage>` replaces `go run <file>.go`. The original Makefile builds five binaries and leaves out `code_search_tool.go`; the npm scripts include every stage.
+* Calls go through the Vercel AI SDK (`ai`) instead of `@anthropic-ai/sdk`. The tool loop stays in each stage. `generateText` is one model call; the stage still runs tools and sends the results back.
+* The default model is still `claude-opus-4-6`. `--model xai:grok-4.7` (and OpenAI, Google, or the AI Gateway) uses the same stages.
+* A missing credential exits before the prompt. The Go client fails later, on the first request. Chat-subscription tokens are not accepted.
 * Tool input schemas are handwritten JSON Schema (`type`, `properties`, `required`, `additionalProperties: false`) with the same descriptions as the Go struct tags. `GenerateSchema` only forwarded `Properties`.
 * Stdin uses `node:readline`. Ctrl-c still quits.
 * `edit_file` splices text directly. `String.prototype.replace` would treat `$` in the replacement as a pattern; `strings.Replace` does not.
